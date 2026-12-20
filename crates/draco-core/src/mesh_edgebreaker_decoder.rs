@@ -146,7 +146,7 @@ impl MeshEdgebreakerDecoder {
         let num_faces = if bitstream_version < 0x0200 {
             in_buffer
                 .decode_u32()
-                .map_err(|_| DracoError::general("Failed to read num_faces".to_string()))?
+                .map_err(|e| e.context("Failed to read num_faces"))?
         } else {
             in_buffer
                 .decode_varint_u32()
@@ -155,7 +155,7 @@ impl MeshEdgebreakerDecoder {
 
         let num_attribute_data = in_buffer
             .decode_u8()
-            .map_err(|_| DracoError::general("Failed to read attribute data count".to_string()))?;
+            .map_err(|e| e.context("Failed to read attribute data count"))?;
 
         // Reject impossible geometry counts before allocating face and
         // connectivity storage. These mirror the C++ MeshEdgebreakerDecoderImpl
@@ -188,8 +188,7 @@ impl MeshEdgebreakerDecoder {
         let num_symbols = if bitstream_version < 0x0200 {
             in_buffer
                 .decode_u32()
-                .map_err(|_| DracoError::general("Failed to read symbol count".to_string()))?
-                as usize
+                .map_err(|e| e.context("Failed to read symbol count"))? as usize
         } else {
             in_buffer
                 .decode_varint_u32()
@@ -199,8 +198,7 @@ impl MeshEdgebreakerDecoder {
         let num_split_symbols = if bitstream_version < 0x0200 {
             in_buffer
                 .decode_u32()
-                .map_err(|_| DracoError::general("Failed to read split symbol count".to_string()))?
-                as usize
+                .map_err(|e| e.context("Failed to read split symbol count"))? as usize
         } else {
             in_buffer
                 .decode_varint_u32()
@@ -484,7 +482,7 @@ impl MeshEdgebreakerDecoder {
         if bitstream_version < 0x0200 {
             num_hole_events = in_buffer
                 .decode_u32()
-                .map_err(|_| DracoError::general("Failed to read num_hole_events".to_string()))?;
+                .map_err(|e| e.context("Failed to read num_hole_events"))?;
         } else if bitstream_version < 0x0201 {
             num_hole_events = in_buffer
                 .decode_varint_u32()
@@ -1045,7 +1043,7 @@ impl MeshEdgebreakerDecoder {
         for _ in 0..num_symbols {
             let first_bit = in_buffer
                 .decode_least_significant_bits32(1)
-                .map_err(|_| DracoError::general("Failed to read traversal symbol".to_string()))?;
+                .map_err(|e| e.context("Failed to read traversal symbol"))?;
             let topology = if first_bit == 0 {
                 0u32
             } else {

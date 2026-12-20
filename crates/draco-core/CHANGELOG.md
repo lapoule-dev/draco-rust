@@ -25,6 +25,12 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   with an unchecked multiply: on a 32-bit target (WebAssembly) an overflowing
   request wrapped to a short buffer. It now returns an empty vector, and
   `try_read_f32s` the error.
+- A stream that ends early is reported as `ErrorKind::Buffer` at every read
+  of the decode path that used to rebuild the error as `General` (the header's
+  flags and metadata, the attribute decoders' method, transform and
+  quantization bytes, the EdgeBreaker counts and traversal bits): the message
+  gains the context and the kind is kept, so a caller tells a short read from
+  a corrupt stream.
 
 ## [2.6.0](https://github.com/Filyus/draco-rust/compare/draco-core-v2.5.1...draco-core-v2.6.0) - 2026-12-13
 
