@@ -880,6 +880,53 @@ impl PointAttribute {
         &mut self.buffer
     }
 
+    /// Takes `num_points` values out in point order as tightly packed
+    /// little-endian bytes, as [`read_packed_bytes`](Self::read_packed_bytes)
+    /// returns them, and leaves the attribute holding no values.
+    ///
+    /// When the values already lie that way -- identity mapping, no offset, no
+    /// padding, at least `num_points` of them, which is what a decode
+    /// produces for most attributes -- the decoded storage itself is handed
+    /// over, truncated to the values asked for: no allocation and no copy. A
+    /// caller moving a decoded cloud into its own buffers otherwise holds the
+    /// geometry twice at the moment it copies it. Any other layout is read as
+    /// `read_packed_bytes` reads it, and the storage is released afterwards.
+    ///
+    /// # Errors
+    ///
+    /// As [`read_packed_bytes`](Self::read_packed_bytes).
+    pub fn take_packed_bytes(&mut self, num_points: usize) -> Result<Vec<u8>, DracoError> {
+        let value_size = (self.num_components() as usize)
+            .checked_mul(self.data_type().byte_length())
+            .ok_or_else(|| {
+                DracoError::invalid_parameter(
+                    "PointAttribute take_packed_bytes value size overflow".to_string(),
+                )
+            })?;
+        let total_bytes = num_points.checked_mul(value_size).ok_or_else(|| {
+            DracoError::invalid_parameter(
+                "PointAttribute take_packed_bytes length overflow".to_string(),
+            )
+        })?;
+        let in_place = self.identity_mapping
+            && value_size > 0
+            && self.byte_offset() == 0
+            && usize::try_from(self.byte_stride()).ok() == Some(value_size)
+            && num_points <= self.num_unique_entries
+            && self.buffer.data().len() >= total_bytes;
+        let out = if in_place {
+            let mut bytes = self.buffer.take_storage();
+            bytes.truncate(total_bytes);
+            bytes
+        } else {
+            let bytes = self.read_packed_bytes(num_points)?;
+            drop(self.buffer.take_storage());
+            bytes
+        };
+        self.num_unique_entries = 0;
+        Ok(out)
+    }
+
     /// Returns the semantic attribute type.
     pub fn attribute_type(&self) -> GeometryAttributeType {
         self.base.attribute_type()
@@ -1135,6 +1182,48 @@ mod tests {
         );
         attribute.buffer_mut().update_f32s_le(0, values);
         attribute
+    }
+
+    /// A packed attribute hands its own storage over: the same bytes
+    /// `read_packed_bytes` returns, at the same address the attribute held
+    /// them, and the attribute is left empty.
+    #[test]
+    fn take_packed_bytes_hands_over_the_storage() {
+        let values = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
+        let mut attribute = float_attribute(3, &values);
+        let expected = attribute.read_packed_bytes(2).expect("read");
+        let held = attribute.buffer().data().as_ptr();
+        let taken = attribute.take_packed_bytes(2).expect("take");
+        assert_eq!(taken, expected);
+        assert_eq!(taken.as_ptr(), held, "handed over, not copied");
+        assert_eq!(attribute.size(), 0);
+        assert!(attribute.buffer().data().is_empty());
+    }
+
+    /// Fewer points than held: the leading ones, still without a copy.
+    #[test]
+    fn take_packed_bytes_truncates_to_the_points_asked() {
+        let mut attribute = float_attribute(3, &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
+        let taken = attribute.take_packed_bytes(1).expect("take");
+        let floats: Vec<f32> = taken
+            .chunks_exact(4)
+            .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+            .collect();
+        assert_eq!(floats, vec![1.0, 2.0, 3.0]);
+    }
+
+    /// An explicit mapping cannot be handed over as it lies: it is read in
+    /// point order as `read_packed_bytes` reads it.
+    #[test]
+    fn take_packed_bytes_follows_an_explicit_mapping() {
+        let mut attribute = float_attribute(1, &[10.0, 20.0]);
+        attribute.set_explicit_mapping(3);
+        attribute.set_point_map_entry(PointIndex(0), AttributeValueIndex(1));
+        attribute.set_point_map_entry(PointIndex(1), AttributeValueIndex(0));
+        attribute.set_point_map_entry(PointIndex(2), AttributeValueIndex(1));
+        let expected = attribute.read_packed_bytes(3).expect("read");
+        assert_eq!(attribute.take_packed_bytes(3).expect("take"), expected);
+        assert_eq!(attribute.size(), 0);
     }
 
     /// The packed float path, which is what every WASM reader hits.

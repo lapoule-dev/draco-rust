@@ -8,6 +8,14 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `PointAttribute::take_packed_bytes(num_points)` takes an attribute's values
+  out in point order, as `read_packed_bytes` returns them, and hands the
+  decoded storage itself over when it already lies packed (identity mapping,
+  no offset or padding): a caller moving a decoded cloud into its own buffers
+  no longer holds the geometry twice while it copies it.
+
 ## [2.6.0](https://github.com/Filyus/draco-rust/compare/draco-core-v2.5.1...draco-core-v2.6.0) - 2026-12-13
 
 ### Added
