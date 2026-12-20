@@ -60,7 +60,7 @@ impl SequentialGenericAttributeDecoder {
         // where the honest bound is one.
         let bytes = buffer
             .decode_slice(total_size)
-            .map_err(|_| DracoError::general("Failed to decode generic attribute".to_string()))?;
+            .map_err(|e| e.context("Failed to decode generic attribute"))?;
 
         let attribute = point_cloud.try_attribute_mut(attribute_id)?;
         attribute

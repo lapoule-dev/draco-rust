@@ -8,6 +8,30 @@ the crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `PointAttribute::take_packed_bytes(num_points)` takes an attribute's values
+  out in point order, as `read_packed_bytes` returns them, and hands the
+  decoded storage itself over when it already lies packed (identity mapping,
+  no offset or padding): a caller moving a decoded cloud into its own buffers
+  no longer holds the geometry twice while it copies it.
+- `PointAttribute::try_read_f32s`, `read_f32s` with its length checked: a
+  `num_points * components` past `usize` is `InvalidParameter`, an allocation
+  that fails an error.
+
+### Fixed
+
+- `read_f32s` no longer computes its length, and its packed path's byte count,
+  with an unchecked multiply: on a 32-bit target (WebAssembly) an overflowing
+  request wrapped to a short buffer. It now returns an empty vector, and
+  `try_read_f32s` the error.
+- A stream that ends early is reported as `ErrorKind::Buffer` at every read
+  of the decode path that used to rebuild the error as `General` (the header's
+  flags and metadata, the attribute decoders' method, transform and
+  quantization bytes, the EdgeBreaker counts and traversal bits): the message
+  gains the context and the kind is kept, so a caller tells a short read from
+  a corrupt stream.
+
 ## [2.6.0](https://github.com/Filyus/draco-rust/compare/draco-core-v2.5.1...draco-core-v2.6.0) - 2026-12-13
 
 ### Added

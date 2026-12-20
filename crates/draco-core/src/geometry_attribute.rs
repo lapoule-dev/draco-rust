@@ -379,23 +379,52 @@ impl PointAttribute {
     /// The ordinary case -- float32, tightly packed, identity mapping, asking
     /// for exactly what the attribute has -- is converted in one pass rather
     /// than one bounds-checked read per point.
+    ///
+    /// A length that overflows, or an allocation that fails, gives an empty
+    /// vector: [`try_read_f32s`](Self::try_read_f32s) says which.
     pub fn read_f32s(&self, num_points: usize, components: usize) -> Vec<f32> {
-        let mut values = vec![0.0f32; num_points * components];
+        self.try_read_f32s(num_points, components)
+            .unwrap_or_default()
+    }
+
+    /// [`read_f32s`](Self::read_f32s), with its length checked: a
+    /// `num_points * components` that does not fit a `usize` -- which a
+    /// 32-bit target such as WebAssembly reaches four billion values sooner
+    /// than a 64-bit one -- or an allocation that fails is an error rather
+    /// than a wrapped length.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorKind::InvalidParameter`](crate::ErrorKind::InvalidParameter) on
+    /// an overflowing length, or an error if the allocation fails.
+    pub fn try_read_f32s(
+        &self,
+        num_points: usize,
+        components: usize,
+    ) -> Result<Vec<f32>, DracoError> {
+        let len = num_points.checked_mul(components).ok_or_else(|| {
+            DracoError::invalid_parameter("PointAttribute read_f32s length overflow".to_string())
+        })?;
+        let mut values = Vec::new();
+        values.try_reserve_exact(len).map_err(|_| {
+            DracoError::general("Failed to allocate PointAttribute read_f32s buffer".to_string())
+        })?;
+        values.resize(len, 0.0f32);
         if components == 0 || num_points == 0 {
-            return values;
+            return Ok(values);
         }
         let Ok(stride) = usize::try_from(self.byte_stride()) else {
-            return values;
+            return Ok(values);
         };
         let Ok(base_offset) = usize::try_from(self.byte_offset()) else {
-            return values;
+            return Ok(values);
         };
         let Some(data) = self.buffer.data().get(base_offset..) else {
-            return values;
+            return Ok(values);
         };
         let width = self.data_type().byte_length();
         if width == 0 {
-            return values;
+            return Ok(values);
         }
 
         if self.identity_mapping
@@ -403,13 +432,15 @@ impl PointAttribute {
             && components == self.num_components() as usize
             && stride == components * 4
             && num_points <= self.num_unique_entries
-            && data.len() >= num_points * stride
+            && num_points
+                .checked_mul(stride)
+                .is_some_and(|bytes| data.len() >= bytes)
         {
             let packed = &data[..num_points * stride];
             for (out, bytes) in values.iter_mut().zip(packed.as_chunks::<4>().0) {
                 *out = f32::from_le_bytes(*bytes);
             }
-            return values;
+            return Ok(values);
         }
 
         let available = (self.num_components() as usize).min(components);
@@ -455,7 +486,7 @@ impl PointAttribute {
                     }
                 }
             }
-            return values;
+            return Ok(values);
         }
         for point in 0..num_points {
             let Ok(point_u32) = u32::try_from(point) else {
@@ -475,7 +506,7 @@ impl PointAttribute {
                 }
             }
         }
-        values
+        Ok(values)
     }
 
     /// Returns the raw little-endian bytes for one point's attribute value,
@@ -880,6 +911,53 @@ impl PointAttribute {
         &mut self.buffer
     }
 
+    /// Takes `num_points` values out in point order as tightly packed
+    /// little-endian bytes, as [`read_packed_bytes`](Self::read_packed_bytes)
+    /// returns them, and leaves the attribute holding no values.
+    ///
+    /// When the values already lie that way -- identity mapping, no offset, no
+    /// padding, at least `num_points` of them, which is what a decode
+    /// produces for most attributes -- the decoded storage itself is handed
+    /// over, truncated to the values asked for: no allocation and no copy. A
+    /// caller moving a decoded cloud into its own buffers otherwise holds the
+    /// geometry twice at the moment it copies it. Any other layout is read as
+    /// `read_packed_bytes` reads it, and the storage is released afterwards.
+    ///
+    /// # Errors
+    ///
+    /// As [`read_packed_bytes`](Self::read_packed_bytes).
+    pub fn take_packed_bytes(&mut self, num_points: usize) -> Result<Vec<u8>, DracoError> {
+        let value_size = (self.num_components() as usize)
+            .checked_mul(self.data_type().byte_length())
+            .ok_or_else(|| {
+                DracoError::invalid_parameter(
+                    "PointAttribute take_packed_bytes value size overflow".to_string(),
+                )
+            })?;
+        let total_bytes = num_points.checked_mul(value_size).ok_or_else(|| {
+            DracoError::invalid_parameter(
+                "PointAttribute take_packed_bytes length overflow".to_string(),
+            )
+        })?;
+        let in_place = self.identity_mapping
+            && value_size > 0
+            && self.byte_offset() == 0
+            && usize::try_from(self.byte_stride()).ok() == Some(value_size)
+            && num_points <= self.num_unique_entries
+            && self.buffer.data().len() >= total_bytes;
+        let out = if in_place {
+            let mut bytes = self.buffer.take_storage();
+            bytes.truncate(total_bytes);
+            bytes
+        } else {
+            let bytes = self.read_packed_bytes(num_points)?;
+            drop(self.buffer.take_storage());
+            bytes
+        };
+        self.num_unique_entries = 0;
+        Ok(out)
+    }
+
     /// Returns the semantic attribute type.
     pub fn attribute_type(&self) -> GeometryAttributeType {
         self.base.attribute_type()
@@ -1135,6 +1213,65 @@ mod tests {
         );
         attribute.buffer_mut().update_f32s_le(0, values);
         attribute
+    }
+
+    /// A packed attribute hands its own storage over: the same bytes
+    /// `read_packed_bytes` returns, at the same address the attribute held
+    /// them, and the attribute is left empty.
+    #[test]
+    fn take_packed_bytes_hands_over_the_storage() {
+        let values = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
+        let mut attribute = float_attribute(3, &values);
+        let expected = attribute.read_packed_bytes(2).expect("read");
+        let held = attribute.buffer().data().as_ptr();
+        let taken = attribute.take_packed_bytes(2).expect("take");
+        assert_eq!(taken, expected);
+        assert_eq!(taken.as_ptr(), held, "handed over, not copied");
+        assert_eq!(attribute.size(), 0);
+        assert!(attribute.buffer().data().is_empty());
+    }
+
+    /// Fewer points than held: the leading ones, still without a copy.
+    #[test]
+    fn take_packed_bytes_truncates_to_the_points_asked() {
+        let mut attribute = float_attribute(3, &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
+        let taken = attribute.take_packed_bytes(1).expect("take");
+        let floats: Vec<f32> = taken
+            .chunks_exact(4)
+            .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+            .collect();
+        assert_eq!(floats, vec![1.0, 2.0, 3.0]);
+    }
+
+    /// An explicit mapping cannot be handed over as it lies: it is read in
+    /// point order as `read_packed_bytes` reads it.
+    #[test]
+    fn take_packed_bytes_follows_an_explicit_mapping() {
+        let mut attribute = float_attribute(1, &[10.0, 20.0]);
+        attribute.set_explicit_mapping(3);
+        attribute.set_point_map_entry(PointIndex(0), AttributeValueIndex(1));
+        attribute.set_point_map_entry(PointIndex(1), AttributeValueIndex(0));
+        attribute.set_point_map_entry(PointIndex(2), AttributeValueIndex(1));
+        let expected = attribute.read_packed_bytes(3).expect("read");
+        assert_eq!(attribute.take_packed_bytes(3).expect("take"), expected);
+        assert_eq!(attribute.size(), 0);
+    }
+
+    /// A length past `usize` is an error, not a wrapped length: on a 32-bit
+    /// target the product of two in-range counts wraps to a small buffer
+    /// that every later index then walks off.
+    #[test]
+    fn try_read_f32s_refuses_an_overflowing_length() {
+        let attribute = float_attribute(3, &[1.0, 2.0, 3.0]);
+        let err = attribute
+            .try_read_f32s(usize::MAX / 2 + 1, 3)
+            .expect_err("overflow");
+        assert_eq!(err.kind(), crate::ErrorKind::InvalidParameter);
+        assert!(attribute.read_f32s(usize::MAX / 2 + 1, 3).is_empty());
+        assert_eq!(
+            attribute.try_read_f32s(1, 3).expect("read"),
+            vec![1.0, 2.0, 3.0]
+        );
     }
 
     /// The packed float path, which is what every WASM reader hits.

@@ -163,7 +163,9 @@ leading `byte_offset` stripped (rejecting overflowing byte counts without
 panicking), and `value_bytes(point_index)` returns the raw byte slice for one
 point (or `None` if unmapped or out of bounds). All three follow `mapped_index`,
 `byte_offset`, and `byte_stride`, and zero-fill (or return `None`) on short
-buffers without panicking.
+buffers without panicking. `take_packed_bytes(num_points)` returns the same bytes and leaves the
+attribute empty, handing the decoded storage over without a copy when it already
+lies packed.
 
 Point-to-value mapping: `mapped_index`, `set_identity_mapping`,
 `set_explicit_mapping`, `set_point_map_entry`, and `try_set_point_map_entry`.
